@@ -102,9 +102,9 @@ def cb(c):
         if not res:
             bot.send_message(c.message.chat.id, f"❌ ما نجمتش نجيب {pair} توا، جرب زوج آخر")
             return
-        d, s, rsi, price = res
-        emoji = "🟢 BUY" if d=="BUY" else "🔴 SELL"
-         now = datetime.now(ZoneInfo("Africa/Tunis"))
+            d, s, rsi, price = res
+    emoji = "BUY" if d=="BUY" else "SELL"
+    now = datetime.now(ZoneInfo("Africa/Tunis"))
     wait = 5 - (now.minute % 5)
     if wait == 0:
         wait = 5

@@ -40,6 +40,8 @@ def get_signal(pair):
         rs = gain / loss
         rsi = 100 - (100 / (1 + rs))
         last_rsi = float(rsi.iloc[-1])
+        if np.isnan(last_rsi):
+            last_rsi = 50.0
         ema9 = close.ewm(span=9).mean().iloc[-1]
         ema21 = close.ewm(span=21).mean().iloc[-1]
         last_close = float(close.iloc[-1])

@@ -104,8 +104,7 @@ def cb(c):
             return
         d, s, rsi, price = res
         emoji = "🟢 BUY" if d=="BUY" else "🔴 SELL"
-     
-            now = datetime.now(ZoneInfo("Africa/Tunis"))
+         now = datetime.now(ZoneInfo("Africa/Tunis"))
     wait = 5 - (now.minute % 5)
     if wait == 0:
         wait = 5

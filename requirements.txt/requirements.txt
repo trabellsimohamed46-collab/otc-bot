@@ -1,1 +1,6 @@
+pyTelegramBotAPI
+yfinance
+pandas
+numpy
+Flask
 requests

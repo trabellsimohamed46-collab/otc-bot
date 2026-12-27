@@ -110,7 +110,7 @@ def cb(c):
         wait = 5
     entry = now + timedelta(minutes=wait, seconds=-now.second, microseconds=-now.microsecond)
     expiry = entry + timedelta(minutes=5)
-        txt = f"📊 **{pair}**\n\nإشارة: {emoji}\nالقوة: {s}/100\nRSI: {rsi:.1f}\nالسعر: {price}\nنسبة الربح في Quotex: +90%+\n\n⏰ ادخل في الثانية 50 - فريم 1 دقيقة"
+       txt = f"📊 **{pair}**\n\nإشارة: {emoji}\nالقوة: {s}/100\nRSI: {rsi:.1f}\nالسعر: {price}\nنسبة الربح في Quotex: +90%+\n\n⏰ ادخل في الثانية 50 - فريم 1 دقيقة"
         bot.send_message(c.message.chat.id, txt, parse_mode="Markdown")
 
 # Keep Alive للـ Render

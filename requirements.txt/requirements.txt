@@ -1,6 +1,5 @@
-pyTelegramBotAPI
-yfinance
-pandas
-numpy
-Flask
-matplotlib
+python-telegram-bot[job-queue]==21.0.1
+yfinance==0.2.38
+pandas==2.1.2
+numpy==1.26.2
+requests

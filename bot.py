@@ -1,182 +1,82 @@
-import os, telebot, yfinance as yf, pandas as pd, numpy as np
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
-from flask import Flask
-from threading import Thread
-from datetime import datetime, timedelta
-import pytz, time
-from io import BytesIO
+import os, asyncio, requests, numpy as np, pandas as pd, yfinance as yf
+from datetime import datetime, timedelta, timezone
+from telegram import Update
+from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
+TOKEN = os.getenv("TELEGRAM_TOKEN")
+PAIRS = [("EURUSD","EUR/USD OTC",92),("GBPUSD","GBP/USD OTC",92),("USDJPY","USD/JPY OTC",91),("AUDUSD","AUD/USD OTC",91),("EURGBP","EUR/GBP OTC",90),("USDCHF","USD/CHF OTC",90),("NZDUSD","NZD/USD OTC",90),("EURJPY","EUR/JPY OTC",92),("GBPJPY","GBP/JPY OTC",92),("AUDJPY","AUD/JPY OTC",91),("EURAUD","EUR/AUD OTC",91),("USDCAD","USD/CAD OTC",90),("EURCAD","EUR/CAD OTC",90),("GBPCAD","GBP/CAD OTC",90),("AUDCAD","AUD/CAD OTC",90),("NZDJPY","NZD/JPY OTC",91),("EURNZD","EUR/NZD OTC",90),("GBPAUD","GBP/AUD OTC",91)]
 
-TOKEN = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN")
-bot = telebot.TeleBot(TOKEN)
-app = Flask(__name__)
-@app.route('/')
-def home(): return "Bot is alive! - Tunis Time Sync"
-
-def run_flask():
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
-
-TZ = pytz.timezone("Africa/Tunis")
-USERS = set()
-ALERTED = {}
-
-def now_tunis():
-    return datetime.now(TZ)
-
-def get_rsi(close, period=14):
-    delta = close.diff()
-    gain = delta.where(delta > 0, 0).rolling(period).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(period).mean()
-    rs = gain / loss.replace(0, 0.00001)
-    return 100 - (100 / (1 + rs))
-
-def get_macd(close):
-    e12 = close.ewm(span=12, adjust=False).mean()
-    e26 = close.ewm(span=26, adjust=False).mean()
-    macd = e12 - e26
-    sig = macd.ewm(span=9, adjust=False).mean()
-    return macd, sig
-
-def analyze(symbol="EURUSD=X"):
-    # 3 فريمات
-    results = {}
-    total_score = 0
-    for tf, interval, period in [("M1","1m","1d"),("M5","5m","5d"),("M15","15m","5d")]:
-        d = yf.download(symbol, period=period, interval=interval, progress=False)
-        if d.empty: continue
-        if isinstance(d.columns, pd.MultiIndex): d.columns = d.columns.get_level_values(0)
-        close = d['Close']
-        ema9 = close.ewm(span=9, adjust=False).mean()
-        ema21 = close.ewm(span=21, adjust=False).mean()
-        ema50 = close.ewm(span=50, adjust=False).mean()
-        rsi = get_rsi(close)
-        macd, macd_sig = get_macd(close)
-        # Bollinger
-        ma20 = close.rolling(20).mean()
-        std = close.rolling(20).std()
-        upper = ma20 + 2*std
-        lower = ma20 - 2*std
-        lp = float(close.iloc[-1]); e9=float(ema9.iloc[-1]); e21=float(ema21.iloc[-1]); e50=float(ema50.iloc[-1])
-        lr = float(rsi.iloc[-1]) if not pd.isna(rsi.iloc[-1]) else 50.0
-        lm = float(macd.iloc[-1]); lms = float(macd_sig.iloc[-1])
-        up = float(upper.iloc[-1]); low = float(lower.iloc[-1])
-        score = 0; direction = 0
-        if e9 > e21: score+=15; direction+=1
-        else: score+=15; direction-=1
-        if e9 > e50: score+=10; direction+=1
-        else: score+=10; direction-=1
-        if 30 < lr < 70: score+=10
-        if lr < 30: score+=15; direction+=1
-        if lr > 70: score+=15; direction-=1
-        if lm > lms: score+=15; direction+=1
-        else: score+=15; direction-=1
-        if lp < low: score+=10; direction+=1
-        if lp > up: score+=10; direction-=1
-        results[tf] = {"price":lp,"ema9":e9,"ema21":e21,"rsi":lr,"macd":lm,"macd_sig":lms,"dir":direction,"score":score,"close":close,"ema9_s":ema9,"ema21_s":ema21}
-        total_score += direction
-    return results, total_score
-
-def build_signal():
-    res, total = analyze()
-    if not res or "M1" not in res: return None
-    m1 = res["M1"]
-    price = m1["price"]
-    rsi = m1["rsi"]
-    # نسبة النجاح من التوافق بين الفريمات
-    agree = sum(1 for v in res.values() if (v["dir"]>0) == (total>0))
-    success = 50 + agree*10 + min(20, abs(total)*5)
-    success = max(45, min(92, success))
-    if total >= 2:
-        sig, emoji = "BUY", "🟢"
-        strength = "قوية 💪💪" if success >= 75 else "متوسطة ⚠️"
-    elif total <= -2:
-        sig, emoji = "SELL", "🔴"
-        strength = "قوية 💪💪" if success >= 75 else "متوسطة ⚠️"
-    else:
-        sig, emoji = "WAIT", "🟡"
-        strength = "ضعيفة ⚠️"
-        success = 45
-    # مدة الصفقة
-    if sig == "WAIT": duration_min, duration_txt = 0, "ما تدخلش ⛔"
-    elif success >= 78: duration_min, duration_txt = 5, "5 دقايق"
-    elif success >= 65: duration_min, duration_txt = 3, "3 دقايق"
-    else: duration_min, duration_txt = 1, "1 دقيقة"
-    now = now_tunis()
-    # الدخول مع بداية الشمعة الجاية
-    entry_time = (now + timedelta(minutes=1)).replace(second=0, microsecond=0)
-    exit_time = entry_time + timedelta(minutes=duration_min) if duration_min else entry_time
-    return {"res":res,"sig":sig,"emoji":emoji,"price":price,"rsi":rsi,"success":success,"strength":strength,"duration":duration_txt,"duration_min":duration_min,"entry":entry_time,"exit":exit_time,"now":now}
-
-def make_chart(res):
-    m1 = res["M1"]
-    plt.figure(figsize=(10,5))
-    plt.plot(m1["close"].values[-120:], label='Price', color='black', linewidth=1)
-    plt.plot(m1["ema9_s"].values[-120:], label='EMA9', color='blue')
-    plt.plot(m1["ema21_s"].values[-120:], label='EMA21', color='red')
-    plt.legend(); plt.grid(True); plt.title("EUR/USD - M1 + EMA")
-    buf = BytesIO(); plt.savefig(buf, format='png'); buf.seek(0); plt.close()
-    return buf
-
-@bot.message_handler(commands=['start'])
-def start(m):
-    USERS.add(m.chat.id)
-    bot.reply_to(m, "🔥 بوت OTC PRO تونس 🇹🇳\n\n/start - البداية\n/signal - إشارة فورية\n/auto - تفعيل تنبيه الصفقات القوية قبل بـ 3 دقايق\n/stop - إيقاف التنبيهات\n\nالبوت يحلل M1 + M5 + M15 و يعطيك وقت الدخول و الخروج و نسبة النجاح.")
-
-@bot.message_handler(commands=['signal'])
-def signal_cmd(m):
-    USERS.add(m.chat.id)
-    bot.send_message(m.chat.id, "جاري تحليل 3 فريمات... ⏳")
+def net_time():
     try:
-        s = build_signal()
-        if not s: bot.send_message(m.chat.id, "ما لقيتش بيانات، عاود بعد شوية"); return
-        r = s["res"]
-        txt = f"📊 EUR/USD - {s['emoji']} {s['sig']}\n\n"
-        for tf in ["M1","M5","M15"]:
-            if tf in r: txt += f"{tf}: RSI {r[tf]['rsi']:.1f} | EMA9 {r[tf]['ema9']:.5f} | EMA21 {r[tf]['ema21']:.5f}\n"
-        txt += f"\n💰 السعر: {s['price']:.5f}\n"
-        txt += f"💪 القوة: {s['strength']}\n"
-        txt += f"🎯 نسبة النجاح: {s['success']}%\n"
-        txt += f"⏱️ مدة الصفقة: {s['duration']}\n\n"
-        if s['sig'] != "WAIT":
-            txt += f"🟢 ادخل: {s['entry'].strftime('%H:%M:%S')}\n"
-            txt += f"🔴 اخرج: {s['exit'].strftime('%H:%M:%S')}\n"
-            txt += f"📅 اليوم: {s['entry'].strftime('%d/%m/%Y')}\n"
-        else:
-            txt += "⛔ ما تدخلش توا، استنى إشارة أقوى\n"
-        txt += f"\n🕐 الآن (تونس): {s['now'].strftime('%H:%M:%S')}"
-        bot.send_photo(m.chat.id, make_chart(r), caption=txt)
-    except Exception as e:
-        bot.send_message(m.chat.id, f"خطأ: {e}")
+        r = requests.get("http://worldtimeapi.org/api/timezone/Africa/Tunis", timeout=5)
+        if r.status_code==200: return datetime.fromisoformat(r.json()["datetime"])
+    except: pass
+    return datetime.now(timezone.utc).astimezone()
 
-@bot.message_handler(commands=['auto'])
-def auto(m):
-    USERS.add(m.chat.id)
-    bot.reply_to(m, "✅ التنبيهات مفعلة!\nباش نعلمك قبل بـ 3 دقايق كان جات صفقة قوية +75%")
+def get_data(s, interval):
+    try:
+        df = yf.download(f"{s}=X", period="1d", interval=interval, progress=False, auto_adjust=True)
+        if df.empty: return None
+        if isinstance(df.columns, pd.MultiIndex): df.columns = df.columns.get_level_values(0)
+        return df
+    except: return None
 
-@bot.message_handler(commands=['stop'])
-def stop(m):
-    USERS.discard(m.chat.id)
-    bot.reply_to(m, "⛔ التنبيهات وقفت")
+def analyze(sym, name, payout):
+    res=[]
+    for it in ["1m","5m","15m"]:
+        df=get_data(sym,it)
+        if df is None or len(df)<20: continue
+        ma5=df["Close"].rolling(5).mean().iloc[-1]
+        ma15=df["Close"].rolling(15).mean().iloc[-1]
+        low=df["Low"].rolling(14).min(); high=df["High"].rolling(14).max()
+        k=100*(df["Close"]-low)/(high-low)
+        kval=k.iloc[-1]
+        last_close=df["Close"].iloc[-1]
+        last_low=df["Low"].tail(30).min(); last_high=df["High"].tail(30).max()
+        zz="BOTTOM" if abs(last_close-last_low)<abs(last_close-last_high) else "TOP"
+        price=last_close
+        spread=abs(ma5-ma15)/price*100
+        res.append({"ma5":ma5,"ma15":ma15,"k":kval,"zz":zz,"open":spread>0.03})
+    if len(res)<3: return None
+    up=sum(1 for r in res if r["ma5"]>r["ma15"]); down=sum(1 for r in res if r["ma5"]<r["ma15"])
+    avg_k=np.mean([r["k"] for r in res]); zz_up=sum(1 for r in res if r["zz"]=="BOTTOM"); zz_down=sum(1 for r in res if r["zz"]=="TOP"); open_n=sum(1 for r in res if r["open"])
+    score=0; direction=None; reason=[]
+    if up>=2 and zz_up>=2 and avg_k<35:
+        direction="CALL"; score+=70; reason.append("ZigZag قاع + MA5 قطع MA15 للفوق + Stochastic تحت 35")
+    elif down>=2 and zz_down>=2 and avg_k>65:
+        direction="PUT"; score+=70; reason.append("ZigZag قمة + MA5 قطع MA15 للوطا + Stochastic فوق 65")
+    else:
+        direction="CALL" if up>down else "PUT"; score=20+max(up,down)*5; reason.append("اشارة ضعيفة - الفتحة موش محلولة")
+    if open_n>=2: score+=10; reason.append("الفتحة محلولة بالباهي ✅")
+    else: score-=10; reason.append("الفتحة مسكرة ⚠️")
+    if payout>=90: score+=10
+    if up==3 or down==3: score+=5
+    score=max(10,min(95,score))
+    return {"name":name,"direction":direction,"score":score,"reason":reason,"payout":payout}
 
-def alert_loop():
-    while True:
-        try:
-            if USERS:
-                s = build_signal()
-                if s and s['sig'] != "WAIT" and s['success'] >= 75:
-                    key = s['entry'].strftime("%H:%M") + s['sig']
-                    if key not in ALERTED:
-                        ALERTED[key] = True
-                        # تنبيه قبل بـ 3 دقايق من الدخول
-                        for uid in list(USERS):
-                            try:
-                                bot.send_message(uid, f"🚨 صفقة قوية جاية بعد 3 دقايق!\n\n📊 EUR/USD - {s['emoji']} {s['sig']}\n🎯 نسبة النجاح: {s['success']}%\n💰 السعر الآن: {s['price']:.5f}\n⏱️ مدة الصفقة: {s['duration']}\n🟢 ادخل: {s['entry'].strftime('%H:%M:%S')}\n🔴 اخرج: {s['exit'].strftime('%H:%M:%S')}\n\nجهز روحك! 🔥")
-                            except: pass
-            time.sleep(60)
-        except:
-            time.sleep(60)
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("⭐ البوت النجمة ⭐\nZigZag + MA5/15 + Stochastic\nM3+M5+M15 | 18 سوق 90%+ | تنبيه قبل 3 دقايق | غير محدود\n\n/signal - اشارات\n/auto - تنبيه تلقائي\n/stop - ايقاف")
 
-Thread(target=run_flask, daemon=True).start()
-Thread(target=alert_loop, daemon=True).start()
-bot.infinity_polling()
+async def signal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("⭐ نمسح في 18 سوق...")
+    nt=net_time(); entry=(nt+timedelta(minutes=3)).replace(second=0,microsecond=0); exit_t=entry+timedelta(minutes=3)
+    best=[]
+    for sym,name,pay in PAIRS:
+        r=analyze(sym,name,pay)
+        if r: best.append(r)
+        await asyncio.sleep(0.05)
+    best=sorted(best,key=lambda x:x["score"],reverse=True)[:5]
+    if not best:
+        await update.message.reply_text("ما فماش اشارة قوية توا"); return
+    msg=f"⭐ البوت النجمة ⭐\n⏰ توا (شبكة): {nt.strftime('%H:%M:%S')}\n\n"
+    for b in best:
+        e="✅" if b["score"]>=75 else "⚠️" if b["score"]>=50 else "❌"
+        a="⬆️ CALL - طلوع" if b["direction"]=="CALL" else "⬇️ PUT - هبوط"
+        msg+=f"{e} {b['name']} - ربح {b['payout']}%\n{a} - نجاح {b['score']}%\nادخل: {entry.strftime('%H:%M:%S')} - اخرج: {exit_t.strftime('%H:%M:%S')}\nمدة 3 دقايق | مبلغ 5$ (2%)\nالسبب: {', '.join(b['reason'])}\n\n"
+    msg+="💡 ادخل كان في 75% و فوق"
+    await update.message.reply_text(msg)
+
+async def auto_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.job_queue.run_repeating(auto_job, interval=180, first=5, chat_id=update.effective_chat.id)
+    await update.message.reply_text("✅ تم! باش يعلمك قبل كل صفقة بـ 3 دقايق، غير محدود ⭐")
+
+async def auto_job(context

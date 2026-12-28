@@ -1,4 +1,12 @@
-import os, asyncio, requests, numpy as np, pandas as pd, yfinance as yf
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
+def keep_alive():
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200); self.end_headers(); self.wfile.write(b"OK")
+        def log_message(self,*a): pass
+    HTTPServer(("0.0.0.0", int(__import__("os").environ.get("PORT",10000))), H).serve_forever()
+threading.Thread(target=keep_alive, daemon=True).start() os, asyncio, requests, numpy as np, pandas as pd, yfinance as yf
 from datetime import datetime, timedelta, timezone
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
